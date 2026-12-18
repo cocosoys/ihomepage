@@ -310,6 +310,8 @@ public class ErpExpansion extends McerpExpansion {
                     reg.add(e);
                 }
             }
+            // 本方法未走 super.registerPages()，需手动触发扩展声明页登记（SOYScore 1.5.2 新增）
+            registerDeclaredPages();
             return true;
         } catch (Exception ex) {
             log.warnT("ihomepages.erp.expansion.pages-register-fail", "ErpExpansion 页面托管失败: {0}", ex.getMessage());
@@ -326,9 +328,21 @@ public class ErpExpansion extends McerpExpansion {
             return;
         }
         try {
+            // unregisterByTag 同时清理物理登记项与带该 tag 的扩展声明页，卸载闭环完整
             a.getWebPage().unregisterByTag(t);
         } catch (Exception ex) {
             log.warnT("ihomepages.erp.expansion.pages-unregister-fail", "ErpExpansion 页面反注册失败: {0}", ex.getMessage());
         }
+    }
+
+    /**
+     * 扩展声明页（SOYScore 1.5.2 新增）：申报 ERP 控制台入口。本扩展的
+     * registerPages() 未调用 super，故在其末尾手动触发本方法。声明页仅用于
+     * /soyshttp pages 检索展示，带 "expansion:ihomepages-erp" tag，随
+     * unregisterPages() 的 unregisterByTag 一并清理。
+     */
+    @Override
+    protected void registerDeclaredPages() {
+        declarePage("/erp/index.html", "iHomePages ERP 控制台");
     }
 }

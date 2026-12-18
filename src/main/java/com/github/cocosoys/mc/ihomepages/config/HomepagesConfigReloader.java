@@ -3,8 +3,8 @@ package com.github.cocosoys.mc.ihomepages.config;
 import com.github.cocosoys.mc.ihomepages.MyHomePages;
 import com.github.cocosoys.mc.ihomepages.homepage.HomepageRegistry;
 import com.github.cocosoys.mc.ihomepages.homepage.HomepageState;
+import com.github.cocosoys.mc.ihomepages.homepage.HomepageEntryWriter;
 import com.github.cocosoys.mc.ihomepages.spring.impl.MainConfigReader;
-import com.github.cocosoys.mc.soyshttpovermc.HttpOverMcPlugin;
 import lombok.CustomLog;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.file.YamlConfiguration;
@@ -26,7 +26,7 @@ import java.util.Map;
  *   <li>{@link MainConfigReader#load()} —— enabled / cache-seconds；</li>
  *   <li>{@link HomepageState#loadConfig()} 重读 → 重建 {@link HomepageRegistry} 的
  *       homepage.pages 映射与 current（原地 unregisterAll + register，不换对象）；</li>
- *   <li>按新的 current 重新应用宿主 {@code web.home}（setWebHome + setHomeSpec，
+ *   <li>按新的 current 重新生成入口跳转页并应用宿主 {@code web.home}（setWebHome + setHomeSpec，
  *       <b>不</b>调用 reloadHttpConfig，避免递归触发本模块已注册的 reload 钩子）；</li>
  *   <li>{@link YamlHomeConfigSource#refresh()} —— home.yml 展示内容。</li>
  * </ol>
@@ -39,16 +39,13 @@ import java.util.Map;
 @CustomLog
 public class HomepagesConfigReloader {
 
-    private final HttpOverMcPlugin host;
     private final HomepageRegistry registry;
     private final HomepageState state;
     private final MainConfigReader cfgReader;
     private final YamlHomeConfigSource homeSource;
 
-    public HomepagesConfigReloader(HttpOverMcPlugin host,
-                                   HomepageRegistry registry, HomepageState state,
+    public HomepagesConfigReloader(HomepageRegistry registry, HomepageState state,
                                    MainConfigReader cfgReader, YamlHomeConfigSource homeSource) {
-        this.host = host;
         this.registry = registry;
         this.state = state;
         this.cfgReader = cfgReader;
@@ -81,7 +78,7 @@ public class HomepagesConfigReloader {
                 }
             }
             if (!specs.containsKey("default")) {
-                specs.put("default", "dist/index.html");
+                specs.put("default", HomepageEntryWriter.DEFAULT_SPEC);
             }
             String current = cfg.getString("homepage.current", "");
             if (current == null || current.isEmpty() || !specs.containsKey(current)) {
@@ -99,9 +96,8 @@ public class HomepagesConfigReloader {
             String spec = registry.getSpec(current);
             r.appliedSpec = spec;
             if (spec != null) {
-                String value = MyHomePages.resolveWebHomeSpec(spec);
-                host.getDelegate().setWebHome(value);
-                host.getWebFrontend().setHomeSpec(value);
+                // 重新生成入口跳转页并把 web.home 指向它；根路径与插件首页都跟随 current
+                MyHomePages.applyEntry(spec);
                 r.homeApplied = true;
             }
         } catch (Throwable t) {

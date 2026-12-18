@@ -9,13 +9,15 @@ homepage:
 
   # 主页位置映射：主页名 -> 位置描述，支持三种取值：
   #   1) 相对路径：相对本插件数据目录（plugins/ihomepages/）解析为绝对路径。
-  #      例如 dist/index.html 即 plugins/ihomepages/dist/index.html
-  #      （首次启动自动从 jar 释放的内置模板，可直接编辑，编辑后刷新页面或 /soyshttp homepage reload 生效）；
+  #      例如 dist/default.html 即 plugins/ihomepages/dist/default.html
+  #      （首次启动自动从 jar 释放的内置默认页，可直接编辑，刷新页面或 /soyshttp homepage reload 生效）；
+  #      注意：dist/index.html 由插件动态登记为“当前主页”的别名入口，请勿在此定制。
   #   2) 绝对路径：如 D:/server/home/alt.html（伺服指定磁盘文件，路径须以盘符/斜杠开头）；
+  #      插件首页会把它复制为 dist/_external.html 后跳转（自包含单页）。
   #   3) 网络 URL：如 https://example.com/home.html（按需拉取并缓存 5 分钟，失败回退默认首页）。
-  # 缺少 "default" 键时自动补 default -> dist/index.html。
+  # 缺少 "default" 键时自动补 default -> dist/default.html。
   pages:
-    default: "dist/index.html"
+    default: "dist/default.html"
     # 区块世界落地页：pages/landing/ Vue3 工程构建产物，随 jar 发布到磁盘 pages-dist/landing/。
     # 用 /soyshttp homepage set landing 切换；source 工程见项目根 pages/landing/。
     landing: "pages-dist/landing/index.html"
@@ -31,5 +33,6 @@ homepage:
     naruto: "pages-dist/naruto/index.html"        # 火影 C：开眼→万花筒→须佐能乎（pages/naruto/）
     blockworld: "pages-dist/blockworld/index.html" # 混合 mod：末地传送门 18 柱→门启动→4 世界轮播（pages/blockworld/）
     gallery: "pages-dist/gallery/index.html"      # 混合 mod：龙珠 VS 火影 集结→对决→VS 定格（pages/gallery/）
+    oriental: "pages-dist/oriental/index.html"    # 东方幻想国风：金箔榜书+仙侠宫殿+在线/下载卡（pages/oriental/）
     # alt: "D:/server/home/alt.html"
     # remote: "https://example.com/home.html"

@@ -25,6 +25,7 @@ import com.github.cocosoys.mc.ihomepages.spring.impl.HomepagesConfigServiceImpl;
 import com.github.cocosoys.mc.ihomepages.spring.service.IHomepagesConfigService;
 import com.github.cocosoys.mc.ihomepages.homepage.HomepageRegistry;
 import com.github.cocosoys.mc.ihomepages.homepage.HomepageState;
+import com.github.cocosoys.mc.ihomepages.homepage.HomepageEntryWriter;
 import com.github.cocosoys.mc.ihomepages.command.HomepageSubCommand;
 import com.github.cocosoys.mc.ihomepages.spring.controller.ErpHomepageController;
 import com.github.cocosoys.mc.ihomepages.spring.controller.HomeApiController;
@@ -66,7 +67,7 @@ public final class MyHomePages extends JavaPlugin {
 
     private static volatile HomeApi homeApi;
 
-    /** 单例引用：供静态工具方法（如 {@link #resolveWebHomeSpec}）取本插件数据目录。 */
+    /** 单例引用：供静态工具方法（启动入口生成 / 入口应用）取本插件数据目录。 */
     private static volatile MyHomePages instance;
 
     /** 语言源是否已注册（进程内幂等：插件 reload 不重复注册，避免宿主语言源列表膨胀）。 */
@@ -110,7 +111,7 @@ public final class MyHomePages extends JavaPlugin {
             }
         }
         if (!specs.containsKey("default")) {
-            specs.put("default", "dist/index.html");
+            specs.put("default", HomepageEntryWriter.DEFAULT_SPEC);
         }
         String current = ihCfg.getString("homepage.current", "");
         if (current == null || current.isEmpty() || !specs.containsKey(current)) {
@@ -130,26 +131,21 @@ public final class MyHomePages extends JavaPlugin {
 
         // 3.0) 释放 dist / language / pages-dist 目录到本插件数据目录（供管理/自定义）
         // 注意：getDataFolder() 本身即插件数据目录（plugins/ihomepages），切勿再拼 "ihomepages"，否则会多套一层。
+        migrateDefaultPage();
         extractResourceDir(this, "dist", new File(getDataFolder(), "dist"));
         extractResourceDir(this, "language", new File(getDataFolder(), "language"));
         // pages-dist/ = pages/ 下各 Vue3 主页工程的构建产物（如 landing/），随 jar 发布。
         // 只补齐缺失文件、不覆盖已存在副本，运营可直接改磁盘上的落地页做热替换。
         // config.yml 的 homepage.pages.<name> 用相对路径 "pages-dist/<name>/index.html"，
-        // 经 resolveWebHomeSpec 解析为数据目录绝对路径后由宿主 setHomeSpec 伺服。
+        // 由 HomepageEntryWriter 映射为 /web/plugins/ihomepages/pages-dist/<name>/index.html 入口跳转目标。
         extractResourceDir(this, "pages-dist", new File(getDataFolder(), "pages-dist"));
 
         // 3.0.1) 把本插件语言包注册为宿主 I18n 的额外语言源（合并进默认作用域：
         //        log.infoT / msgT / I18n.t 的 key 统一以 ihomepages. 为前缀，避免与宿主及其他插件键空间冲突）
         registerLanguageSource();
 
-        // 3.1) 启动即把当前主页位置写入宿主 pages.yml 的 web.home 并应用（不触发全量 reload，仅应用运行中的 WebFrontendHandler）
-        String curSpec = registry.getSpec(current);
-        if (curSpec != null) {
-            String value = resolveWebHomeSpec(curSpec);
-            host.getDelegate().setWebHome(value);
-            host.getWebFrontend().setHomeSpec(value);
-            log.infoT("ihomepages.mhp.apply-home", "已应用当前主页到 web.home: {0} -> {1}", current, value);
-        }
+        // 3.1) 主页别名入口在 HomeExpansion 登记完成后应用（见 4.0 之后），
+        //      避免与 dist 目录的 index.html 登记冲突。
 
         // 3.1.5) 网页动作基础层（actions.yml 配置驱动）：管理器/分类器/队列/去重存储/执行门面
         ActionConfigValidator actionValidator = new ActionConfigValidator();
@@ -168,7 +164,7 @@ public final class MyHomePages extends JavaPlugin {
 
         // 3.1.7) ERP「插件配置」热重载器：原地刷新 cfgReader / registry / web.home / homeSource。
         HomepagesConfigReloader configReloader = new HomepagesConfigReloader(
-                host, registry, hpState, cfgReader, home);
+                registry, hpState, cfgReader, home);
 
         // 3.2) 注册 /soyshttp homepage 子指令（宿主 initCommand 之后再注入，命令方可生效）
         api.getExtension().registerSubCommand(
@@ -179,13 +175,10 @@ public final class MyHomePages extends JavaPlugin {
         api.registerReloadHook(() -> {
             actionManager.reload();
             String cur = hpState.readCurrent();
-            if (cur != null && !cur.isEmpty()) {
-                String s = registry.getSpec(cur);
-                if (s != null) {
-                    HttpOverMcPlugin.getInstance().getWebFrontend()
-                            .setHomeSpec(resolveWebHomeSpec(s));
-                }
+            if (cur == null || cur.isEmpty()) {
+                cur = "default";
             }
+            applyEntry(registry.getSpec(cur));
         });
 
         // 4) 接口（配置 JSON / 实时数据 / 网页动作）—— 与主页_switch 机制无关，保留
@@ -205,6 +198,10 @@ public final class MyHomePages extends JavaPlugin {
             log.warnT("ihomepages.mhp.expansion-home-fail", "主页 Expansion 注册失败（identifier 冲突或数据层初始化失败）");
         }
 
+        // 4.0.1) 应用主页别名入口：把 current 对应页面直出到 /web/plugins/ihomepages/index.html，
+        //        根路径 / 指向 dist/_root.html。必须在 Expansion 登记之后，force 覆盖 index.html 才稳定。
+        applyEntry(registry.getSpec(current));
+
         // ERP Expansion：控制器列表待 ERP 实现就位后传入；MCERP 未安装时
         // McerpExpansion 父类缺失 → NoClassDefFoundError，捕获后跳过（主页不受影响）。
         try {
@@ -212,7 +209,7 @@ public final class MyHomePages extends JavaPlugin {
             // （宿主按 owner 插件名补前缀 → /api/plugins/ihomepages/...，与 identifier 无关）
             IErpHomepageService erpHomepageSvc = new ErpHomepageServiceImpl(this);
             ErpHomepageController erpHomepageCtrl = new ErpHomepageController(erpHomepageSvc);
-            IHomepagesConfigService erpConfigSvc = new HomepagesConfigServiceImpl(this);
+            IHomepagesConfigService erpConfigSvc = new HomepagesConfigServiceImpl(this, configReloader, home);
             ErpConfigController erpConfigCtrl = new ErpConfigController(erpConfigSvc);
             List<Object> erpControllers = new ArrayList<>();
             erpControllers.add(erpHomepageCtrl);
@@ -261,25 +258,52 @@ public final class MyHomePages extends JavaPlugin {
     }
 
     /**
-     * 把主页位置描述解析为 web.home 取值。
-     * <ul>
-     *   <li>网络 URL / 绝对路径：原样透传；</li>
-     *   <li>相对路径：按<b>本插件数据目录</b>（plugins/ihomepages/，即 dist 实际释放处）解析为绝对路径。</li>
-     * </ul>
-     * <p>不能把相对路径直接交给宿主：宿主的 {@code HomePageResolver} 对 {@code dist/} 前缀有特殊语义
-     * （剥掉前缀后读<b>宿主自身 jar 内置 /dist/</b>），会绕过本插件释放到磁盘的 dist。
-     * 因此这里一律先解析成绝对路径，宿主按本地磁盘文件伺服。</p>
+     * 应用主页别名入口：把当前页内容写入 {@code dist/index.html}（插件根别名）与
+     * {@code dist/_root.html}（根路径 web.home）。
+     *
+     * <p>不把手写内容登记为 {@code registerPage} 手动页：宿主对手动页按路径做 TTL 缓存，
+     * 重新登记不会失效，热切换会持续返回旧内容。磁盘文件由目录条目惰性读盘，mtime 变化即失效。</p>
      */
-    public static String resolveWebHomeSpec(String spec) {
-        if (spec == null) return "";
-        String s = spec.trim();
-        if (s.isEmpty()) return "";
-        if (s.startsWith("http://") || s.startsWith("https://")) return s;
-        File f = new File(s);
-        if (f.isAbsolute()) return s;
+    public static void applyEntry(String spec) {
         MyHomePages inst = instance;
-        File base = inst != null ? inst.getDataFolder() : new File("plugins/ihomepages");
-        return new File(base, s).getAbsolutePath();
+        HttpOverMcPlugin host = HttpOverMcPlugin.getInstance();
+        if (inst == null || host == null) {
+            return;
+        }
+        HomepageEntryWriter.Result result = HomepageEntryWriter.apply(inst, spec);
+        try {
+            SoysHttpOverMcApi api = host.getApi();
+            if (api != null && api.getWebPage() != null) {
+                // 清理旧版本可能残留的手动别名（按专用 tag，不影响 dist/pages-dist 目录登记）
+                api.getWebPage().unregisterByTag(HomepageEntryWriter.ALIAS_TAG);
+            }
+        } catch (Throwable t) {
+            log.warnT("ihomepages.mhp.alias-clean-fail", "清理旧主页别名失败: {0}", t.getMessage());
+        }
+        String value = result.rootFile.getAbsolutePath();
+        host.getDelegate().setWebHome(value);
+        host.getWebFrontend().setHomeSpec(value);
+        log.infoT("ihomepages.mhp.apply-entry", "已切换主页入口: {0} -> {1} (direct={2})", spec, value, result.direct);
+    }
+
+    /**
+     * 旧版 {@code dist/index.html}（可编辑默认页）迁移为 {@code dist/default.html}，
+     * 因为 {@code index.html} 现在由 {@link HomepageEntryWriter} 每次启动覆写为入口跳转页。
+     */
+    private void migrateDefaultPage() {
+        File dist = new File(getDataFolder(), "dist");
+        File idx = new File(dist, "index.html");
+        File def = new File(dist, "default.html");
+        if (def.isFile() || !idx.isFile() || HomepageEntryWriter.isEntryPage(idx)) {
+            return;
+        }
+        try {
+            Files.copy(idx.toPath(), def.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            log.infoT("ihomepages.mhp.migrate-default",
+                    "已将旧 dist/index.html 迁移为默认页 dist/default.html");
+        } catch (IOException e) {
+            log.warnT("ihomepages.mhp.migrate-default-fail", "迁移默认页失败: {0}", e.getMessage());
+        }
     }
 
     /** 从插件 jar 资源读取字节（用于伺服 dist/index.html）。 */

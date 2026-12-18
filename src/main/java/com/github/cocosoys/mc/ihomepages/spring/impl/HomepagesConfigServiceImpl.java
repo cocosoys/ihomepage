@@ -1,6 +1,8 @@
 package com.github.cocosoys.mc.ihomepages.spring.impl;
 
 import com.github.cocosoys.mc.ihomepages.MyHomePages;
+import com.github.cocosoys.mc.ihomepages.config.HomepagesConfigReloader;
+import com.github.cocosoys.mc.ihomepages.config.IHomeConfigSource;
 import com.github.cocosoys.mc.ihomepages.spring.entity.HomepagesConfigFile;
 import com.github.cocosoys.mc.ihomepages.spring.entity.vo.HomepagesConfigFileVo;
 import com.github.cocosoys.mc.ihomepages.spring.entity.vo.HomepagesConfigSaveVo;
@@ -8,6 +10,7 @@ import com.github.cocosoys.mc.ihomepages.spring.service.IHomepagesConfigService;
 import com.github.cocosoys.mc.soyshttpovermc.platform.PlatformYaml;
 import com.github.cocosoys.mc.soyshttpovermc.util.AjaxResult;
 import com.github.cocosoys.mc.soyshttpovermc.util.ConfigUtil;
+import org.bukkit.Bukkit;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -29,9 +32,14 @@ import java.util.Map;
 public class HomepagesConfigServiceImpl implements IHomepagesConfigService {
 
     private final MyHomePages plugin;
+    private final HomepagesConfigReloader reloader;
+    private final IHomeConfigSource homeSource;
 
-    public HomepagesConfigServiceImpl(MyHomePages plugin) {
+    public HomepagesConfigServiceImpl(MyHomePages plugin, HomepagesConfigReloader reloader,
+                                      IHomeConfigSource homeSource) {
         this.plugin = plugin;
+        this.reloader = reloader;
+        this.homeSource = homeSource;
     }
 
     @Override
@@ -80,15 +88,49 @@ public class HomepagesConfigServiceImpl implements IHomepagesConfigService {
                 return AjaxResult.error("配置内容为空");
             }
             PlatformYaml.save(ConfigUtil.toYaml(data), file);
+            // “保存并热重载”：保存成功后自动触发运行期热重载，无需再手敲命令
+            scheduleHotReload(f);
             return AjaxResult.success(HomepagesConfigSaveVo.of(f.getFile(),
-                    "已保存。执行 /soyshttp homepage config reload 热重载生效"
-                            + "（enabled 开关、新增/删除主页映射需重启服务器）"));
+                    "已保存并触发热重载（enabled 开关、新增/删除主页映射需重启服务器）"));
         } catch (Throwable t) {
             return AjaxResult.error("配置保存失败：" + t.getMessage());
         }
     }
 
     // ===== 内部 =====
+
+    /**
+     * 保存后自动热重载：config.yml → 完整重读（registry/web.home/别名入口）；
+     * home.yml → 仅刷新首页展示内容。HTTP 线程写盘，重载切回主线程执行。
+     */
+    private void scheduleHotReload(HomepagesConfigFile f) {
+        Runnable task = () -> {
+            try {
+                if (f == HomepagesConfigFile.HOME) {
+                    if (homeSource != null) {
+                        homeSource.refresh();
+                    }
+                } else if (reloader != null) {
+                    reloader.reload();
+                }
+            } catch (Throwable t) {
+                if (plugin != null) {
+                    plugin.getLogger().warning("[iHomePage] 保存后热重载失败: " + t.getMessage());
+                }
+            }
+        };
+        try {
+            if (Bukkit.isPrimaryThread()) {
+                task.run();
+            } else {
+                Bukkit.getScheduler().runTask(plugin, task);
+            }
+        } catch (Throwable t) {
+            if (plugin != null) {
+                plugin.getLogger().warning("[iHomePage] 调度热重载失败: " + t.getMessage());
+            }
+        }
+    }
 
     private static HomepagesConfigFile requireFile(String fileId) {
         HomepagesConfigFile f = HomepagesConfigFile.byId(fileId);
